@@ -1,0 +1,29 @@
+# Ambiente virtuale Python
+mineru_venv/
+venv/
+.venv/
+env/
+
+# Output conversioni
+Output/
+
+# Cache Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# File temporanei
+*.tmp
+*.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*~
+
+# Sistema
+.DS_Store
+Thumbs.db
+desktop.ini
