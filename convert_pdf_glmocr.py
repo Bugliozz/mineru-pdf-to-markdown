@@ -50,6 +50,12 @@ Rules:
 - For each node, list its label. For each directed edge, write
   `<source> -> <target>` and add any timestamp, color, or "crossed out"
   annotation visible on the edge.
+- For every arrow, identify the arrowhead (the filled triangle or wedge at
+  one end of the line): that end is the TARGET, and the opposite end (no
+  triangle) is the SOURCE. Inspect both ends of the line before writing the
+  edge. For vertical arrows, look carefully at the top and the bottom: the
+  arrowhead position determines direction (e.g. arrowhead on top means the
+  bottom node points to the top node).
 - Note when items appear faded, grayed-out, or visually de-emphasized — this
   often marks a removed or revoked element.
 - Transcribe useful visible text labels that belong to the figure.
@@ -80,6 +86,12 @@ Rules:
 - For each node, list its label. For each directed edge, write
   `<source> -> <target>` and add any timestamp, color, or "crossed out"
   annotation visible on the edge.
+- For every arrow, identify the arrowhead (the filled triangle or wedge at
+  one end of the line): that end is the TARGET, and the opposite end (no
+  triangle) is the SOURCE. Inspect both ends of the line before writing the
+  edge. For vertical arrows, look carefully at the top and the bottom: the
+  arrowhead position determines direction (e.g. arrowhead on top means the
+  bottom node points to the top node).
 - For grant/revoke authorization graphs, describe each visible user node and
   each directed grant edge separately.
 - Note when items appear faded, grayed-out, or visually de-emphasized — this
@@ -481,38 +493,27 @@ def render_visual_candidates(
     if not candidates:
         return rendered
 
-    matrix = fitz.Matrix(dpi / 72.0, dpi / 72.0)
+    figure_dpi = max(dpi, 200)
+    matrix = fitz.Matrix(figure_dpi / 72.0, figure_dpi / 72.0)
     for index, candidate in enumerate(candidates, start=1):
-        clips = [expand_rect(candidate.rect, page.rect, padding=6)]
+        clip = expand_rect(candidate.rect, page.rect, padding=6)
+        if clip.is_empty:
+            continue
 
-        area_ratio = rect_area_ratio(candidate.rect, page.rect)
-        if candidate.source == "image" and area_ratio >= 0.25:
-            lower_clip = fitz.Rect(
-                candidate.rect.x0,
-                candidate.rect.y0 + candidate.rect.height * 0.42,
-                candidate.rect.x1,
-                candidate.rect.y1,
+        pixmap = page.get_pixmap(matrix=matrix, clip=clip, alpha=False)
+        if debug_dir is not None:
+            debug_dir.mkdir(parents=True, exist_ok=True)
+            pixmap.save(
+                str(debug_dir / f"figure_crop_{page_number:04d}_{index:02d}.png")
             )
-            clips.append(expand_rect(lower_clip, page.rect, padding=10))
-
-        for clip_index, clip in enumerate(clips, start=1):
-            if clip.is_empty:
-                continue
-
-            pixmap = page.get_pixmap(matrix=matrix, clip=clip, alpha=False)
-            if debug_dir is not None:
-                debug_dir.mkdir(parents=True, exist_ok=True)
-                pixmap.save(
-                    str(debug_dir / f"figure_crop_{page_number:04d}_{index:02d}_{clip_index:02d}.png")
-                )
-            rendered.append(
-                RenderedFigure(
-                    png_bytes=pixmap.tobytes("png"),
-                    page_number=page_number,
-                    index=len(rendered) + 1,
-                    source=candidate.source,
-                )
+        rendered.append(
+            RenderedFigure(
+                png_bytes=pixmap.tobytes("png"),
+                page_number=page_number,
+                index=len(rendered) + 1,
+                source=candidate.source,
             )
+        )
     return rendered
 
 
@@ -944,6 +945,57 @@ def remove_duplicate_lines(candidate: str, existing: str) -> str:
     return cleaned
 
 
+def dedupe_figure_text(text: str) -> str:
+    seen_edges: set[tuple[str, str]] = set()
+    seen_line_norms: list[str] = []
+    output: list[str] = []
+    prev_blank = False
+
+    for line in text.splitlines():
+        bare = re.sub(r"^[\s*\-#>]+", "", line).strip()
+        bare = re.sub(r"\*+", "", bare).strip()
+
+        edge_match = re.match(r"^(.+?)\s*->\s*(.+?)(?:\s*[\(\[].*)?$", bare)
+        if edge_match:
+            src = normalize_for_compare(edge_match.group(1))
+            tgt = normalize_for_compare(edge_match.group(2))
+            if not src or not tgt:
+                output.append(line)
+                prev_blank = False
+                continue
+            key = (src, tgt)
+            if key in seen_edges:
+                continue
+            seen_edges.add(key)
+            output.append(line)
+            prev_blank = False
+            continue
+
+        norm = normalize_for_compare(bare)
+        if not norm:
+            if output and not prev_blank:
+                output.append("")
+            prev_blank = True
+            continue
+
+        is_dup = any(
+            norm == prev
+            or (len(norm) >= 6 and (norm in prev or prev in norm))
+            or SequenceMatcher(None, norm, prev).ratio() >= 0.92
+            for prev in seen_line_norms
+        )
+        if is_dup:
+            continue
+
+        seen_line_norms.append(norm)
+        output.append(line)
+        prev_blank = False
+
+    result = "\n".join(output)
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    return result.strip()
+
+
 def build_figure_prompt(page_markdown: str) -> str:
     context = page_markdown.strip()
     if not context:
@@ -1233,6 +1285,8 @@ def convert_pdf(
                                 deterministic_figure_text,
                             )
                         if figure_text:
+                            figure_text = dedupe_figure_text(figure_text)
+                        if figure_text:
                             page_text = join_markdown_blocks(
                                 page_text,
                                 f"**Contenuto figure**\n\n{figure_text}",
@@ -1245,6 +1299,8 @@ def convert_pdf(
                             deterministic_figure_text,
                             page_text,
                         )
+                        if deterministic_figure_text:
+                            deterministic_figure_text = dedupe_figure_text(deterministic_figure_text)
                         if deterministic_figure_text:
                             page_text = join_markdown_blocks(
                                 page_text,
