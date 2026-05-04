@@ -1,8 +1,7 @@
-# Installa prima uv per installare tutto più velocemente:
+# Installa prima uv per installare tutto piu' velocemente:
 # pip install uv
 # poi:
-# uv pip install -U "mineru[all]"
 # uv pip install -r requirements.txt
 
 requests
-Pillow
+PyMuPDF

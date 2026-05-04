@@ -1,31 +1,38 @@
 @echo off
 setlocal
-title Convertitore PDF-Markdown (MinerU)
+title Convertitore PDF-Markdown (GLM-OCR + Ollama)
 
-:: Imposta la cartella in cui si trova lo script
 set "WORK_DIR=%~dp0"
 cd /d "%WORK_DIR%"
-set "VENV_DIR=mineru_venv"
+set "VENV_DIR=glmocr_venv"
+set "MODEL_NAME=glm-ocr:latest"
+set "FIGURE_MODEL_NAME=gemma4:e4b"
+if defined GLMOCR_MODEL set "MODEL_NAME=%GLMOCR_MODEL%"
+if defined GLMOCR_FIGURE_MODEL set "FIGURE_MODEL_NAME=%GLMOCR_FIGURE_MODEL%"
+if not defined GLMOCR_DPI set "GLMOCR_DPI=150"
+if not defined GLMOCR_MAX_EDGE set "GLMOCR_MAX_EDGE=1600"
+if not defined GLMOCR_TIMEOUT set "GLMOCR_TIMEOUT=240"
+if not defined GLMOCR_FIGURE_TIMEOUT set "GLMOCR_FIGURE_TIMEOUT=180"
+if not defined GLMOCR_VISUAL_POLICY set "GLMOCR_VISUAL_POLICY=auto"
 
-:: Controllo e creazione automatica dell'ambiente virtuale
 if not exist "%VENV_DIR%\Scripts\python.exe" (
-    echo [INFO] Primo avvio rilevato! Creazione dell'ambiente virtuale con Python 3.12...
+    echo [INFO] Primo avvio rilevato. Creazione dell'ambiente virtuale con Python 3.12...
     py -3.12 -m venv "%VENV_DIR%"
-    
-    echo [INFO] Installazione del gestore pacchetti 'uv'...
-    "%VENV_DIR%\Scripts\python.exe" -m pip install uv
-    
-    echo [INFO] Download e installazione di MinerU in corso ^(potrebbe richiedere qualche minuto^)...
-    "%VENV_DIR%\Scripts\python.exe" -m uv pip install -U "mineru[all]"
-    
-    echo [INFO] Installazione moduli aggiuntivi per OCR immagini...
-    "%VENV_DIR%\Scripts\python.exe" -m uv pip install requests Pillow
-    
-    echo [INFO] Installazione completata con successo!
-    echo.
+    if errorlevel 1 goto PYTHON_ERROR
 )
 
-:: Se ci sono argomenti passati trascinando i file sull'icona dello script
+"%VENV_DIR%\Scripts\python.exe" -c "import fitz, requests" >nul 2>&1
+if errorlevel 1 (
+    echo [INFO] Installazione dipendenze Python ^(PyMuPDF, requests^)...
+    "%VENV_DIR%\Scripts\python.exe" -m pip show uv >nul 2>&1
+    if errorlevel 1 "%VENV_DIR%\Scripts\python.exe" -m pip install uv
+    "%VENV_DIR%\Scripts\python.exe" -m uv pip install -r requirements.txt
+    if errorlevel 1 goto DEPS_ERROR
+)
+
+where ollama >nul 2>&1
+if errorlevel 1 goto OLLAMA_MISSING
+
 if not "%~1"=="" (
     if not exist "Output" mkdir "Output"
     call :PARSE_ARGS %*
@@ -34,7 +41,7 @@ if not "%~1"=="" (
 
 :PROMPT
 echo ===================================================
-echo     TRASFORMA PDF IN MARKDOWN CON MINERU
+echo     TRASFORMA PDF IN MARKDOWN CON GLM-OCR
 echo ===================================================
 echo.
 echo Trascina qui dentro uno o piu' file PDF e premi INVIO:
@@ -43,22 +50,18 @@ set /p INPUT_FILES="Percorsi PDF: "
 
 if not defined INPUT_FILES goto PROMPT
 
-:: Crea la cartella Output se non esiste
 if not exist "Output" mkdir "Output"
-
-:: Passa l'input come argomenti alla subroutine
 call :PARSE_ARGS %INPUT_FILES%
 
 :DONE
 echo.
 echo ===================================================
-echo [COMPLETATO] Hai a disposizione solo il Markdown e le immagini nella cartella "Output"!
+echo [COMPLETATO] Trovi il Markdown nella cartella "Output".
 echo ===================================================
 echo.
 pause
 exit /b
 
-:: Subroutine che itera gli argomenti uno alla volta con shift
 :PARSE_ARGS
 if "%~1"=="" exit /b
 call :PROCESS_FILE "%~1"
@@ -79,34 +82,28 @@ echo [IN CORSO] Elaborazione di: "%PDF_FILE%"
 echo ===================================================
 echo.
 
-:: Lancia MinerU forzando l'uso della CPU (-b pipeline)
-"%VENV_DIR%\Scripts\mineru.exe" -p "%PDF_FILE%" -o "%WORK_DIR%Output" -b pipeline
+call :ENSURE_OLLAMA
+if errorlevel 1 exit /b
 
-echo.
-echo [IN CORSO] Pulizia dei file non essenziali...
-for /R "%WORK_DIR%Output" %%I in (*.json *.pdf) do del /Q "%%I" 2>nul
+"%VENV_DIR%\Scripts\python.exe" "%WORK_DIR%convert_pdf_glmocr.py" "%PDF_FILE%" --output "%WORK_DIR%Output" --model "%MODEL_NAME%" --figure-model "%FIGURE_MODEL_NAME%" --dpi "%GLMOCR_DPI%" --max-edge "%GLMOCR_MAX_EDGE%" --timeout "%GLMOCR_TIMEOUT%" --figure-timeout "%GLMOCR_FIGURE_TIMEOUT%" --visual-policy "%GLMOCR_VISUAL_POLICY%"
+if errorlevel 1 echo [AVVISO] Conversione terminata con errori per "%PDF_FILE%".
 
-:: Sposta il contenuto delle cartelle "auto" un livello sopra e rimuovile
-for /D %%D in ("%WORK_DIR%Output\*") do (
-    if exist "%%D\auto" (
-        xcopy "%%D\auto\*" "%%D\" /E /Y /Q >nul 2>nul
-        rmdir /S /Q "%%D\auto" 2>nul
-    )
-)
+echo [INFO] Scarico i modelli da Ollama per liberare VRAM...
+ollama stop "%MODEL_NAME%" >nul 2>&1
+if errorlevel 1 echo [AVVISO] Non sono riuscito a scaricare il modello OCR ^(potrebbe essere gia' fermo^).
+if /I not "%FIGURE_MODEL_NAME%"=="%MODEL_NAME%" ollama stop "%FIGURE_MODEL_NAME%" >nul 2>&1
 
-echo.
-echo [IN CORSO] Estrazione del testo dalle immagini (OCR)...
+exit /b
 
-:: Controlla se Ollama è già in ascolto sulla porta 11434
+:ENSURE_OLLAMA
 netstat -ano | findstr ":11434" | findstr "LISTENING" >nul 2>&1
 if not errorlevel 1 (
     echo [INFO] Ollama gia' attivo.
-    goto RUN_OCR
+    goto CHECK_MODEL
 )
 
 echo [INFO] Ollama non e' attivo. Avvio in background...
 start /B "" ollama serve >nul 2>&1
-:: Attende fino a 30 secondi che il server sia pronto
 set /a WAIT=0
 
 :WAIT_OLLAMA
@@ -115,13 +112,48 @@ netstat -ano | findstr ":11434" | findstr "LISTENING" >nul 2>&1
 if not errorlevel 1 goto OLLAMA_READY
 set /a WAIT+=2
 if %WAIT% lss 30 goto WAIT_OLLAMA
-echo [AVVISO] Ollama non si e' avviato entro 30 secondi. L'OCR potrebbe fallire.
-goto RUN_OCR
+echo [ERRORE] Ollama non si e' avviato entro 30 secondi.
+exit /b 1
 
 :OLLAMA_READY
-echo [INFO] Ollama pronto!
+echo [INFO] Ollama pronto.
 
-:RUN_OCR
-"%VENV_DIR%\Scripts\python.exe" "%WORK_DIR%postprocess_ocr.py" "%WORK_DIR%Output"
+:CHECK_MODEL
+echo [INFO] Verifica modello Ollama OCR "%MODEL_NAME%"...
+ollama list | findstr /I "%MODEL_NAME%" >nul 2>&1
+if errorlevel 1 (
+    echo [INFO] Modello non trovato. Download con: ollama pull %MODEL_NAME%
+    ollama pull "%MODEL_NAME%"
+    if errorlevel 1 (
+        echo [ERRORE] Impossibile scaricare il modello "%MODEL_NAME%".
+        exit /b 1
+    )
+)
+echo [INFO] Verifica modello Ollama figure "%FIGURE_MODEL_NAME%"...
+ollama list | findstr /I "%FIGURE_MODEL_NAME%" >nul 2>&1
+if errorlevel 1 (
+    echo [INFO] Modello non trovato. Download con: ollama pull %FIGURE_MODEL_NAME%
+    ollama pull "%FIGURE_MODEL_NAME%"
+    if errorlevel 1 (
+        echo [ERRORE] Impossibile scaricare il modello "%FIGURE_MODEL_NAME%".
+        exit /b 1
+    )
+)
+exit /b 0
 
-exit /b
+:PYTHON_ERROR
+echo [ERRORE] Non riesco a creare il virtualenv con Python 3.12.
+echo Verifica che il comando "py -3.12" funzioni.
+pause
+exit /b 1
+
+:DEPS_ERROR
+echo [ERRORE] Installazione dipendenze Python fallita.
+pause
+exit /b 1
+
+:OLLAMA_MISSING
+echo [ERRORE] Ollama non e' nel PATH.
+echo Installa Ollama da https://ollama.com/download e riapri questo script.
+pause
+exit /b 1

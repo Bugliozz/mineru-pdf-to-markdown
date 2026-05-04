@@ -1,4 +1,5 @@
 # Ambiente virtuale Python
+glmocr_venv/
 mineru_venv/
 venv/
 .venv/
